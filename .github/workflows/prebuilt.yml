@@ -1,0 +1,110 @@
+name: Prebuilt Muse for Audacity
+
+on:
+  push:
+    branches: [ci/prebuilt-muse]
+    paths:
+      - .github/workflows/prebuilt.yml
+      - buildscripts/ci/prebuilt/**
+
+permissions:
+  contents: read
+
+env:
+  AUDACITY_REF: 575ce10ff6e8e9430b06b16085eea3a2caaf978d
+  MUSE_REF: d9586fd6b1ef4366d519a33d415209df9f4de940
+
+jobs:
+  build:
+    if: github.repository == 'kryksyh/muse_framework'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     id: linux-x86_64,    host: linux,         qt: linux_gcc_64 }
+          - { runner: ubuntu-24.04-arm, id: linux-aarch64,   host: linux_arm64,   qt: linux_gcc_arm64 }
+          - { runner: macos-26,         id: macos-arm64,     host: mac,           qt: clang_64, osx: arm64 }
+          - { runner: macos-26,         id: macos-x86_64,    host: mac,           qt: clang_64, osx: x86_64 }
+          - { runner: macos-26,         id: macos-universal, host: mac,           qt: clang_64, osx: 'x86_64;arm64' }
+          - { runner: windows-2022,     id: windows-x86_64,  host: windows,       qt: win64_msvc2022_64, vc: '64' }
+          - { runner: windows-11-arm,   id: windows-aarch64, host: windows_arm64, qt: win64_msvc2022_arm64, vc: arm64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCHIVE: muse-${{ matrix.id }}.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: kryksyh/audacity
+          ref: ${{ env.AUDACITY_REF }}
+          persist-credentials: false
+      - name: Get the pinned dependencies
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD:muse)" = "$MUSE_REF"
+          git submodule update --init muse_deps
+      - uses: actions/checkout@v7
+        with:
+          path: muse
+          persist-credentials: false
+      - name: Select Xcode
+        if: runner.os == 'macOS'
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v7
+        if: matrix.vc == 'arm64'
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          setup-python: ${{ matrix.vc != 'arm64' }}
+          version: '6.11.2'
+          host: ${{ matrix.host }}
+          target: desktop
+          arch: ${{ matrix.qt }}
+          modules: 'qt5compat qtnetworkauth qtshadertools qtwebsockets qtgraphs qtquick3d'
+          cache: true
+          aqtsource: ${{ matrix.vc && 'git+https://github.com/miurahr/aqtinstall.git' || '' }}
+          py7zrversion: ${{ matrix.vc && '@git+https://github.com/miurahr/py7zr.git' || '' }}
+      - name: Build and package on Linux and macOS
+        if: runner.os != 'Windows'
+        env:
+          OSX_ARCHITECTURES: ${{ matrix.osx }}
+        run: |
+          bash buildscripts/ci/${{ runner.os == 'Linux' && 'linux' || 'macos' }}/setup.sh
+          source "$HOME/build_tools/environment.sh"
+          python3 muse/buildscripts/ci/prebuilt/build.py "$ARCHIVE"
+      - name: Build and package on Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars${{ matrix.vc }}.bat"
+          python muse/buildscripts/ci/prebuilt/build.py "%ARCHIVE%"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.id }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Publish all seven platforms together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(ls muse-*.tar.gz | wc -l)" -eq 7
+          sha256sum muse-*.tar.gz > SHA256SUMS
+          gh release create "audacity-${MUSE_REF:0:12}-$GITHUB_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Muse for Audacity CI (${MUSE_REF:0:12})" \
+            --notes "Audacity $AUDACITY_REF, Muse $MUSE_REF. Development configuration, Qt 6.11.2, RelWithDebInfo, ccache disabled. Assisted by OpenAI Codex." \
+            SHA256SUMS muse-*.tar.gz
