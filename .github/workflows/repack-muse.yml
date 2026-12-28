@@ -32,7 +32,8 @@ jobs:
           count=0
           while IFS= read -r -d '' binary; do
             llvm-lipo-18 "$binary" -thin arm64 -output "$binary.thin"
-            test "$(llvm-lipo-18 -archs "$binary.thin" | xargs)" = arm64
+            llvm-readobj-18 --file-headers "$binary.thin" > "$RUNNER_TEMP/headers"
+            test "$(grep '^Arch:' "$RUNNER_TEMP/headers" | sort -u)" = "Arch: aarch64"
             mv "$binary.thin" "$binary"
             count=$((count + 1))
           done < <(find prebuilt -type f \( -name '*.o' -o -name '*.a' -o -name museupdater \) -print0)
