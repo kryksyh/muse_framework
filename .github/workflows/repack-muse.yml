@@ -1,0 +1,53 @@
+name: Complete the Muse release from universal macOS binaries
+
+on:
+  push:
+    branches: [ci/repack-muse]
+    paths: [.github/workflows/repack-muse.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'kryksyh/muse_framework'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: 52301406332
+          github-token: ${{ github.token }}
+          merge-multiple: true
+
+      - name: Extract ARM64 binaries from the universal build
+        run: |
+          if ! command -v llvm-lipo-18; then
+            sudo apt-get update
+            sudo apt-get install -y llvm-18
+          fi
+          mkdir arm64
+          tar -xzf muse-macos-universal.tar.gz -C arm64
+          cd arm64
+          count=0
+          while IFS= read -r -d '' binary; do
+            llvm-lipo-18 "$binary" -thin arm64 -output "$binary.thin"
+            test "$(llvm-lipo-18 -archs "$binary.thin" | xargs)" = arm64
+            mv "$binary.thin" "$binary"
+            count=$((count + 1))
+          done < <(find prebuilt -type f \( -name '*.o' -o -name '*.a' -o -name museupdater \) -print0)
+          test "$count" -eq 184
+          chmod +x prebuilt/muse/framework/update/helper/museupdater
+          tar -cf - . | gzip -3 > ../muse-macos-arm64.tar.gz
+
+      - name: Publish all seven packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(ls muse-*.tar.gz | wc -l)" -eq 7
+          sha256sum muse-*.tar.gz | tee SHA256SUMS
+          gh release create audacity-d9586fd6b1ef-52301406332 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Muse for Audacity CI (d9586fd6b1ef)" \
+            --notes "Audacity 575ce10ff6e8, Muse d9586fd6b1ef, Qt 6.11.2. Development configuration, RelWithDebInfo, ccache disabled. The macOS ARM64 package uses the ARM64 slice of the universal build. Assisted by OpenAI Codex." \
+            SHA256SUMS muse-*.tar.gz
